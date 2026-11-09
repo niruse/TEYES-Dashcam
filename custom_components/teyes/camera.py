@@ -19,11 +19,12 @@ import aiohttp
 from homeassistant.components.camera import Camera, CameraEntityFeature
 from homeassistant.components.stream import Stream
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from . import carinfo
+from .binary_sensor import _ignition
 from .const import CAMERA_DIRECTIONS, DOMAIN
 from .coordinator import TeyesCommandError, TeyesCoordinator
 from .entity import TeyesEntity
@@ -38,6 +39,14 @@ DROP_TOLERANCE = 600
 # Write the last frame to disk at most this often (it is shown while the car is offline
 # and survives restarts).
 _SAVE_EVERY = 60
+# The unit reaches the cloud only for a few minutes at the start and end of a drive,
+# so nobody is looking then and no last picture was ever kept (2026-11-09: the cards sat
+# unavailable while parked). When the car is parked and online, the front camera takes
+# one picture by itself -- at most this often, as each costs ~2-5 MB of the car's SIM.
+PARKED_STILL_EVERY = 3 * 3600
+# After an attempt that got no picture, try again on a later online window after this.
+PARKED_STILL_RETRY = 20 * 60
+PARKED_STILL_DIRECTION = "top"
 
 
 async def async_setup_entry(
@@ -73,6 +82,9 @@ class TeyesCamera(TeyesEntity, Camera):
         self._last_image: bytes | None = None
         self._down_since: float | None = None
         self._saved_at = 0.0
+        self._parked_try_at = 0.0  # wall clock of the last automatic attempt
+        self._parked_task: asyncio.Task | None = None
+        self._picture_at: float | None = None  # wall clock of the kept picture
 
     @property
     def _image_path(self) -> str:
@@ -84,14 +96,14 @@ class TeyesCamera(TeyesEntity, Camera):
         """Bring back the last frame from before a restart."""
         await super().async_added_to_hass()
 
-        def _load() -> bytes | None:
+        def _load() -> tuple[bytes | None, float | None]:
             try:
                 with open(self._image_path, "rb") as file:
-                    return file.read()
+                    return file.read(), os.path.getmtime(self._image_path)
             except OSError:
-                return None
+                return None, None
 
-        self._last_image = await self.hass.async_add_executor_job(_load)
+        self._last_image, self._picture_at = await self.hass.async_add_executor_job(_load)
 
     @property
     def available(self) -> bool:
@@ -106,11 +118,17 @@ class TeyesCamera(TeyesEntity, Camera):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        return {"live": self.coordinator.is_online(self._device_id)}
+        attrs: dict[str, Any] = {"live": self.coordinator.is_online(self._device_id)}
+        if self._picture_at:
+            attrs["picture_taken_at"] = time.strftime(
+                "%Y-%m-%dT%H:%M:%S%z", time.localtime(self._picture_at)
+            )
+        return attrs
 
     def _keep_image(self, image: bytes) -> None:
         """Remember a frame, and write it to disk now and then."""
         self._last_image = image
+        self._picture_at = time.time()
         if time.monotonic() - self._saved_at < _SAVE_EVERY:
             return
         self._saved_at = time.monotonic()
@@ -122,6 +140,54 @@ class TeyesCamera(TeyesEntity, Camera):
             os.replace(tmp, self._image_path)
 
         self.hass.async_add_executor_job(_save)
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        super()._handle_coordinator_update()
+        if self._wants_parked_still():
+            self._parked_try_at = time.time()
+            self._parked_task = self.hass.async_create_background_task(
+                self._async_parked_still(), f"teyes parked still {self._device_id}"
+            )
+
+    def _wants_parked_still(self) -> bool:
+        """Parked, online, nobody using a camera, and the kept picture is old."""
+        if self._direction != PARKED_STILL_DIRECTION:
+            return False
+        if self._parked_task is not None and not self._parked_task.done():
+            return False
+        now = time.time()
+        if self._picture_at and now - self._picture_at < PARKED_STILL_EVERY:
+            return False
+        if now - self._parked_try_at < PARKED_STILL_RETRY:
+            return False
+        if not self.coordinator.is_online(self._device_id):
+            return False
+        if _ignition(self.coordinator, self._device_id) is not False:
+            return False
+        return self.coordinator.live_camera.get(self._device_id) is None and not self._watched()
+
+    async def _async_parked_still(self) -> None:
+        """Take one front picture, then stop the car's upload at once."""
+        started = False
+        try:
+            source = self._source(await self._async_go_live(take_over=False))
+            if not source:
+                return
+            started = True
+            await self._async_wait_for_video(source, timeout=30)
+            from homeassistant.components.ffmpeg import async_get_image
+
+            image = await async_get_image(self.hass, source)
+            if image:
+                self._saved_at = 0.0
+                self._keep_image(image)
+                self.async_write_ha_state()
+        except Exception as err:  # noqa: BLE001 - best effort; retried on a later window
+            _LOGGER.debug("Parked still for %s failed: %s", self._device_id, err)
+        finally:
+            if started and not self._watched():
+                await self.coordinator.async_release_live(self._device_id, self._direction)
 
     def _watched(self) -> bool:
         """Whether someone is playing this camera's stream right now.
