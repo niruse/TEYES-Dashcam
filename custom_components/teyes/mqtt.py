@@ -36,6 +36,12 @@ DISCONNECT = 14
 
 _BACKOFF_START = 5
 _BACKOFF_MAX = 300
+# The cloud hands out a new key when the car connects or disconnects, and the broker
+# refuses the old and the new one alike for about a minute around that moment
+# (2026-11-28: refused 4 times from 20:44:49, the car having connected at 20:43:17, then
+# accepted; again right after it went off at 20:57). Only a refusal that outlasts this
+# many attempts in a row is worth a warning; before that it is the rotation.
+_AUTH_WARN_AFTER = 6
 # CONNACK return codes; 4 and 5 mean the broker refused these credentials.
 _AUTH_REFUSED = (4, 5)
 
@@ -155,16 +161,25 @@ class TeyesMqttClient:
     async def _run(self) -> None:
         """Connect, listen, and back off between failures."""
         backoff = _BACKOFF_START
+        refused = 0
         while True:
             try:
                 await self._session_once()
                 backoff = _BACKOFF_START
+                refused = 0
             except asyncio.CancelledError:
                 raise
             except TeyesMqttAuthError as err:
-                # The apikey rotates with the car's cloud state, so wait for
-                # the coordinator's next poll to hand over a fresh one.
-                _LOGGER.warning("Teyes broker refused the credentials: %s", err)
+                # The key rotates with the car's cloud state; every attempt reads a
+                # fresh one, and the broker takes it about a minute after a rotation.
+                refused += 1
+                if refused == _AUTH_WARN_AFTER:
+                    _LOGGER.warning(
+                        "Teyes broker has refused the credentials %s times in a row (%s); "
+                        "still retrying", refused, err
+                    )
+                else:
+                    _LOGGER.debug("Teyes broker refused the credentials (%s): %s", refused, err)
             except Exception as err:  # noqa: BLE001 - never kill the listener
                 _LOGGER.debug("Teyes telemetry socket dropped: %s", err)
             finally:

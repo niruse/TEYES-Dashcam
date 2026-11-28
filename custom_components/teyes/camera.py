@@ -44,9 +44,37 @@ _SAVE_EVERY = 60
 # unavailable while parked). When the car is parked and online, the front camera takes
 # one picture by itself -- at most this often, as each costs ~2-5 MB of the car's SIM.
 PARKED_STILL_EVERY = 3 * 3600
+# The other cameras get one too, so their cards are not empty while the car is off
+# (2026-11-28: only the front camera showed, "it detects one camera"), but less often:
+# each picture costs the same SIM data.
+PARKED_STILL_EVERY_OTHER = 12 * 3600
 # After an attempt that got no picture, try again on a later online window after this.
 PARKED_STILL_RETRY = 20 * 60
 PARKED_STILL_DIRECTION = "top"
+# The unit streams one camera at a time, so the automatic pictures of one car are
+# taken one after another.
+_PARKED_LOCKS: dict[str, asyncio.Lock] = {}
+_PLACEHOLDER: bytes | None = None
+
+
+def _placeholder() -> bytes:
+    """A plain picture for a camera that has never sent one (blocking: Pillow)."""
+    global _PLACEHOLDER  # noqa: PLW0603 - drawn once
+    if _PLACEHOLDER is None:
+        from io import BytesIO
+
+        from PIL import Image, ImageDraw
+
+        image = Image.new("RGB", (640, 360), (28, 32, 38))
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 0, 639, 359), outline=(70, 78, 90), width=2)
+        for row, line in enumerate(("No picture yet", "It appears after the car has been online")):
+            width = draw.textlength(line)
+            draw.text(((640 - width) / 2, 160 + row * 22), line, fill=(200, 205, 212))
+        buffer = BytesIO()
+        image.save(buffer, "JPEG", quality=80)
+        _PLACEHOLDER = buffer.getvalue()
+    return _PLACEHOLDER
 
 
 async def async_setup_entry(
@@ -107,18 +135,20 @@ class TeyesCamera(TeyesEntity, Camera):
 
     @property
     def available(self) -> bool:
-        """Live while the car is online; offline, the last frame it sent.
+        """Every fitted camera is always there: live while the car is online, its
+        last frame offline, and a plain "no picture yet" card until it has sent one.
 
-        With no frame yet there is nothing to show offline, so it reads
-        unavailable then rather than an empty card.
+        It used to read unavailable with no frame, which left one camera of four on
+        the dashboard and looked as if the others had not been found.
         """
-        if not super().available:
-            return False
-        return self.coordinator.is_online(self._device_id) or self._last_image is not None
+        return super().available
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        attrs: dict[str, Any] = {"live": self.coordinator.is_online(self._device_id)}
+        attrs: dict[str, Any] = {
+            "live": self.coordinator.is_online(self._device_id),
+            "has_picture": self._last_image is not None,
+        }
         if self._picture_at:
             attrs["picture_taken_at"] = time.strftime(
                 "%Y-%m-%dT%H:%M:%S%z", time.localtime(self._picture_at)
@@ -152,12 +182,12 @@ class TeyesCamera(TeyesEntity, Camera):
 
     def _wants_parked_still(self) -> bool:
         """Parked, online, nobody using a camera, and the kept picture is old."""
-        if self._direction != PARKED_STILL_DIRECTION:
-            return False
         if self._parked_task is not None and not self._parked_task.done():
             return False
         now = time.time()
-        if self._picture_at and now - self._picture_at < PARKED_STILL_EVERY:
+        every = (PARKED_STILL_EVERY if self._direction == PARKED_STILL_DIRECTION
+                 else PARKED_STILL_EVERY_OTHER)
+        if self._picture_at and now - self._picture_at < every:
             return False
         if now - self._parked_try_at < PARKED_STILL_RETRY:
             return False
@@ -168,7 +198,25 @@ class TeyesCamera(TeyesEntity, Camera):
         return self.coordinator.live_camera.get(self._device_id) is None and not self._watched()
 
     async def _async_parked_still(self) -> None:
-        """Take one front picture, then stop the car's upload at once."""
+        """Take one picture, then stop the car's upload at once.
+
+        One camera of a car at a time (the lock), and the conditions are looked at
+        again once it is this camera's turn: the car may have gone, or someone may
+        have opened a camera meanwhile.
+        """
+        lock = _PARKED_LOCKS.setdefault(self._device_id, asyncio.Lock())
+        async with lock:
+            if (
+                not self.coordinator.is_online(self._device_id)
+                or _ignition(self.coordinator, self._device_id) is not False
+                or self.coordinator.live_camera.get(self._device_id) is not None
+                or self._watched()
+            ):
+                self._parked_try_at = 0.0  # not an attempt: free to try on the next update
+                return
+            await self._async_take_parked_still()
+
+    async def _async_take_parked_still(self) -> None:
         started = False
         try:
             source = self._source(await self._async_go_live(take_over=False))
@@ -307,7 +355,7 @@ class TeyesCamera(TeyesEntity, Camera):
         Frames are kept full size; Home Assistant scales them for each card.
         """
         if not self.coordinator.is_online(self._device_id):
-            return self._last_image
+            return self._last_image or await self.hass.async_add_executor_job(_placeholder)
         image = None
         if self._watched():
             try:
@@ -317,7 +365,7 @@ class TeyesCamera(TeyesEntity, Camera):
         if image is None:
             source = self._source(await self._async_go_live(take_over=False))
             if not source:
-                return self._last_image
+                return self._last_image or await self.hass.async_add_executor_job(_placeholder)
             try:
                 from homeassistant.components.ffmpeg import async_get_image
 
@@ -327,7 +375,7 @@ class TeyesCamera(TeyesEntity, Camera):
                 image = None
         if image:
             self._keep_image(image)
-        return image or self._last_image
+        return image or self._last_image or await self.hass.async_add_executor_job(_placeholder)
 
     async def async_will_remove_from_hass(self) -> None:
         """Stop the push if it is this camera's when the entity goes away."""
