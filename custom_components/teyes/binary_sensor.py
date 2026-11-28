@@ -18,6 +18,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import carinfo
 from .const import DOMAIN
 from .coordinator import TeyesCoordinator
+from .presence import ignition_by_stamps
 from .entity import TeyesEntity
 
 _TRUE = ("1", "on", "true", "yes", "open")
@@ -62,11 +63,14 @@ def _ignition(coordinator: TeyesCoordinator, device_id: str) -> bool | None:
     level now wins when its own stamp for that edge is newer than the push.
     """
     state, car = coordinator.state(device_id), coordinator.car(device_id)
-    cloud = None
-    for record in (state, car):
-        if (value := _flag(record, "acc")) is not None:
-            cloud = value
-            break
+    # The stamps of the last edge each way beat the `acc` flag, which lags
+    # (2026-11-28: on for 12 minutes by `acc_on`, the flag still "off").
+    cloud = ignition_by_stamps(state, car)
+    if cloud is None:
+        for record in (state, car):
+            if (value := _flag(record, "acc")) is not None:
+                cloud = value
+                break
     telemetry = coordinator.telemetry_fields(device_id)
     if "acc" not in telemetry:
         return cloud

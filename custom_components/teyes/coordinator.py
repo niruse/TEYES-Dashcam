@@ -41,6 +41,7 @@ from .const import (
     MQTT_WS_URL,
 )
 from .mqtt import MqttConnection, TeyesMqttClient
+from .presence import unit_on
 from .telemetry import Telemetry, normalise, parse_location_field, parse_message
 
 _LOGGER = logging.getLogger(__name__)
@@ -188,6 +189,11 @@ class TeyesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             acc = self.telemetry_fields(device_id).get("acc", self.last_acc.get(device_id))
             if age < ONLINE_ACC_WINDOW and acc is True:
                 return True
+        # No recent push (after a restart, or parked with the unit on, it is silent
+        # for long stretches): the cloud's stamps of the last ignition edges say
+        # whether the unit is on, and they do not lag the way `isonline` does.
+        if unit_on(self.state(device_id), self.car(device_id), time.time()):
+            return True
         for record in (self.state(device_id), self.car(device_id)):
             value = record.get("isonline")
             if value not in (None, ""):
