@@ -192,7 +192,8 @@ class TeyesCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         # No recent push (after a restart, or parked with the unit on, it is silent
         # for long stretches): the cloud's stamps of the last ignition edges say
         # whether the unit is on, and they do not lag the way `isonline` does.
-        if unit_on(self.state(device_id), self.car(device_id), time.time()):
+        heard = None if seen is None else time.time() - (time.monotonic() - seen)
+        if unit_on(self.state(device_id), self.car(device_id), time.time(), heard):
             return True
         for record in (self.state(device_id), self.car(device_id)):
             value = record.get("isonline")
