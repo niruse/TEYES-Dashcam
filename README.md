@@ -79,6 +79,10 @@ cannot act on a command it never receives.
   `teyes_alarm` event fires on each shake/impact.
 - **SIM data plan** — a `Data remaining` sensor for SIMs registered with the
   data service.
+- **A trips card with a map** — with a Proof dashcam in the same car, the
+  [Proof Plus integration](https://github.com/niruse/Proof-Plus-Dashcam#the-trips-card)
+  brings one that loads by itself. Give it this integration's ignition and speed
+  entities (`ignition:` and `speed:`) and it shows "driving now" from the head unit.
 
 ### Actions
 
