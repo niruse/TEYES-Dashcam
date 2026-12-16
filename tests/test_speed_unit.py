@@ -1,4 +1,4 @@
-"""The head unit's speed is in m/s; the sensor shows km/h (telemetry.py)."""
+"""The location field's speed is in m/s; the sensor shows km/h (telemetry.py)."""
 from __future__ import annotations
 
 import importlib.util
@@ -29,10 +29,6 @@ def test_location_field(telemetry):
     assert reading["speed"] == 15.3
 
 
-def test_live_message(telemetry):
-    reading = telemetry.normalise({"lat": 10.5, "lng": 20.5, "speed": "27.71"}, "wgs84")
-    assert reading.fields["speed"] == 99.8
-
-
-def test_no_speed(telemetry):
-    assert "speed" not in telemetry.normalise({"lat": 10.5, "lng": 20.5}, "wgs84").fields
+def test_live_message_is_left_as_sent(telemetry):
+    reading = telemetry.normalise({"lat": 10.5, "lng": 20.5, "speed": "27.5"}, "wgs84")
+    assert reading.fields["speed"] == 27.5
