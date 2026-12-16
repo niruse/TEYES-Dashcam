@@ -22,6 +22,9 @@ _LOGGER = logging.getLogger(__name__)
 _LATITUDE = ("lat", "latitude", "gpslat", "carlat", "la", "y")
 _LONGITUDE = ("lng", "lon", "long", "longitude", "gpslng", "gpslon", "carlng", "lo", "x")
 _SPEED = ("speed", "spd", "gpsspeed", "carspeed", "velocity")
+# The unit reports its GPS speed in metres per second: over 14 drives the top
+# speed of its track was 1/3.6 of what a dashcam in the same car recorded.
+_MS_TO_KMH = 3.6
 _HEADING = ("direction", "course", "heading", "angle", "bearing", "dir")
 _ALTITUDE = ("altitude", "alt", "height")
 _SATELLITES = ("satellite", "satellites", "star", "stars", "gpsnum", "satnum")
@@ -73,6 +76,8 @@ def parse_location_field(value: Any, coordinate_system: str) -> dict[str, Any]:
     for name, index in (("latitude", 0), ("longitude", 1), ("speed", 2), ("heading", 3)):
         if index < len(parts) and (number := _number(parts[index])) is not None:
             reading[name] = number
+    if "speed" in reading:
+        reading["speed"] = round(reading["speed"] * _MS_TO_KMH, 1)
     lat, lon = _rescale(reading.get("latitude"), reading.get("longitude"))
     if not _real_position(lat, lon):
         return {}
@@ -120,6 +125,8 @@ def normalise(raw: Any, coordinate_system: str) -> Telemetry:
     ):
         if (value := _number(_pick(flat, names))) is not None:
             fields[key] = value
+    if "speed" in fields:
+        fields["speed"] = round(fields["speed"] * _MS_TO_KMH, 1)
 
     if "latitude" in fields and (when := _timestamp(_pick(flat, _GPS_TIME))) is not None:
         fields["gps_time"] = when
