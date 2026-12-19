@@ -107,3 +107,21 @@ def test_cars_are_labelled_in_the_selected_order():
     assert list(result) == ["car_1", "car_2"]
     assert result["car_2"]["last_message"]["data"]["from"] == "car/car_2"
     assert CAR not in json.dumps(result) and OTHER not in json.dumps(result)
+
+
+def test_identifiers_are_redacted_however_the_key_is_spelt():
+    class Coordinator(FakeCoordinator):
+        def car(self, device_id):
+            return {"id": 4711, "iccid": "89000000000000000001", "title": "Test car",
+                    "version": "1.2"}
+
+    raw = {"type": "status", "id": 7,
+           "data": {"apiKey": "key-fake", "ucenterToken": "session-fake", "SN": "SN-FAKE-2",
+                    "client_id": "app-fake", "ICCID": "89000000000000000002", "acc": 1}}
+    car = diagnostics_cars.cars_section(Coordinator(raw), redact)["car_1"]
+    assert car["record"] == {"id": REDACTED, "iccid": REDACTED, "title": "Test car",
+                             "version": "1.2"}
+    assert car["last_message"] == {
+        "type": "status", "id": 7,
+        "data": {"apiKey": REDACTED, "ucenterToken": REDACTED, "SN": REDACTED,
+                 "client_id": REDACTED, "ICCID": REDACTED, "acc": 1}}
