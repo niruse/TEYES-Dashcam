@@ -199,7 +199,9 @@ what the car sends, so each becomes a real entity from real data.
   field names these platforms normally use (`lat`/`lng`/`speed`/`direction` and
   a dozen variants, including fixed-point integers) and keeps the whole raw
   message in the `Last car message` diagnostic entity and in the integration's
-  diagnostics download. `tools/capture.py` records it directly.
+  diagnostics download (there with the car's identifiers and credentials
+  removed, so the file can be attached to an issue). `tools/capture.py` records
+  it directly.
 - **Only some controls so far.** Commands ride the same live socket as the
   telemetry — a small JSON message published to the car's topic. Lock/unlock
   and locate are wired up; `lockscreen`, `unlockscreen`, `app_location` and
