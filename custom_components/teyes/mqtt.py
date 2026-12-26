@@ -110,6 +110,9 @@ class TeyesMqttClient:
         self._task: asyncio.Task | None = None
         self._ws: aiohttp.ClientWebSocketResponse | None = None
         self._buffer = bytearray()
+        # Set when a session got as far as its subscription; _run reads it to
+        # tell a drop after a good connection from a failed attempt.
+        self._was_up = False
         self.connected = False
 
     def start(self) -> None:
@@ -165,8 +168,6 @@ class TeyesMqttClient:
         while True:
             try:
                 await self._session_once()
-                backoff = _BACKOFF_START
-                refused = 0
             except asyncio.CancelledError:
                 raise
             except TeyesMqttAuthError as err:
@@ -184,6 +185,12 @@ class TeyesMqttClient:
                 _LOGGER.debug("Teyes telemetry socket dropped: %s", err)
             finally:
                 await self._close()
+            if self._was_up:
+                # A session only ever ends by raising, so a good connection is
+                # known here: start the delay and the refusal count over.
+                self._was_up = False
+                backoff = _BACKOFF_START
+                refused = 0
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, _BACKOFF_MAX)
 
@@ -245,6 +252,7 @@ class TeyesMqttClient:
                     elif packet_type == SUBACK:
                         if not subscribed:
                             subscribed = True
+                            self._was_up = True
                             _LOGGER.debug("Subscribed to %s", ", ".join(topics))
                             self._set_connected(True)
                     elif packet_type == PUBLISH:
